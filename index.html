@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en" class="h-full">
+ <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pixel Platformer</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="/_sdk/element_sdk.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+    
+    * {
+      image-rendering: pixelated;
+    }
+    
+    .pixel-font {
+      font-family: 'Press Start 2P', monospace;
+    }
+    
+    @keyframes float {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-5px); }
+    }
+    
+    @keyframes sparkle {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    
+    .coin-sparkle {
+      animation: sparkle 0.5s ease-in-out infinite;
+    }
+    
+    .cloud-float {
+      animation: float 3s ease-in-out infinite;
+    }
+  </style>
+  <style>body { box-sizing: border-box; }</style>
+  <script src="/_sdk/data_sdk.js" type="text/javascript"></script>
+ </head>
+ <body class="h-full m-0 p-0 overflow-hidden">
+  <div id="game-container" class="w-full h-full relative" style="background: linear-gradient(180deg, #87CEEB 0%, #98D8E8 50%, #B8E8F8 100%);">
+   <!-- UI Overlay -->
+   <div class="absolute top-4 left-4 z-20 pixel-font text-white" style="text-shadow: 2px 2px 0 #333;">
+    <div id="game-title" class="text-lg mb-2">
+     Pixel Platformer
+    </div>
+    <div class="text-sm">
+     Score: <span id="score">0</span>
+    </div>
+    <div class="text-xs mt-1">
+     Coins: <span id="coins">0</span>
+    </div>
+    <div class="text-xs mt-1">
+     Checkpoint: <span id="checkpoint">None</span>
+    </div>
+   </div><!-- Controls hint -->
+   <div class="absolute bottom-4 left-4 z-20 pixel-font text-white text-xs" style="text-shadow: 1px 1px 0 #333;">
+    ← → Move | ↑ Jump
+   </div><!-- Game Canvas -->
+   <canvas id="gameCanvas" class="w-full h-full"></canvas>
+  </div>
+  <script>
+    // Config and SDK setup
+    const defaultConfig = {
+      game_title: 'Pixel Platformer'
+    };
+
+    let config = { ...defaultConfig };
+
+    window.elementSdk.init({
+      defaultConfig,
+      onConfigChange: async (newConfig) => {
+        config = { ...defaultConfig, ...newConfig };
+        document.getElementById('game-title').textContent = config.game_title || defaultConfig.game_title;
+      },
+      mapToCapabilities: (cfg) => ({
+        recolorables: [],
+        borderables: [],
+        fontEditable: undefined,
+        fontSizeable: undefined
+      }),
+      mapToEditPanelValues: (cfg) => new Map([
+        ['game_title', cfg.game_title || defaultConfig.game_title]
+      ])
+    });
+
+    // Game setup
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    function resizeCanvas() {
+      canvas.width = canvas.offsetWidth;
+      canvas.height = canvas.offsetHeight;
+    }
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    // Game state
+    let score = 0;
+    let coinCount = 0;
+    let cameraX = 0;
+    let currentCheckpoint = null;
+    const checkpoints = [];
+    
+    // Player
+    const player = {
+      x: 100,
+      y: 200,
+      width: 24,
+      height: 32,
+      vx: 0,
+      vy: 0,
+      speed: 4,
+      jumpForce: -12,
+      grounded: false,
+      facing: 1,
+      frame: 0,
+      frameTimer: 0
+    };
+
+    // Physics
+    const gravity = 0.5;
+    const friction = 0.85;
+
+    // Input
+    const keys = {};
+    window.addEventListener('keydown', (e) => {
+      keys[e.key] = true;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener('keyup', (e) => keys[e.key] = false);
+
+    // Pixel art colors
+    const colors = {
+      grass: ['#4CAF50', '#66BB6A', '#81C784', '#388E3C'],
+      dirt: ['#8B4513', '#A0522D', '#CD853F', '#D2691E'],
+      sky: '#87CEEB',
+      playerBody: '#FF6B6B',
+      playerFace: '#FFE0BD',
+      playerEyes: '#333',
+      coin: ['#FFD700', '#FFC107', '#FFEB3B'],
+      cloud: ['#FFF', '#F0F0F0', '#E8E8E8'],
+      checkpoint: '#FF1493'
+    };
+
+    // Generate platforms
+    const platforms = [];
+    const coins = [];
+    const clouds = [];
+    const decorations = [];
+
+    // Create level
+    function generateLevel() {
+      const blockSize = 32;
+      
+      // Ground platforms with varied heights
+      let x = 0;
+      let platformIndex = 0;
+      while (x < 3000) {
+        const height = Math.floor(Math.random() * 3) + 1;
+        const width = Math.floor(Math.random() * 6) + 3;
+        const y = canvas.height - (height * blockSize) - 50;
+        
+        platforms.push({
+          x: x,
+          y: y,
+          width: width * blockSize,
+          height: height * blockSize,
+          blocks: width,
+          layers: height
+        });
+        
+        // Add checkpoints every 5-6 platforms
+        if (platformIndex % 6 === 0 && platformIndex > 0) {
+          checkpoints.push({
+            x: x + (width * blockSize) / 2,
+            y: y - 50,
+            id: checkpoints.length,
+            active: false
+          });
+        }
+        
+        // Add coins above some platforms
+        if (Math.random() > 0.5) {
+          const coinX = x + (width * blockSize) / 2;
+          coins.push({
+            x: coinX,
+            y: y - 40,
+            collected: false,
+            bobOffset: Math.random() * Math.PI * 2
+          });
+        }
+        
+        // Add floating platforms
+        if (Math.random() > 0.6 && x > 200) {
+          const floatY = y - 100 - Math.random() * 80;
+          const floatWidth = Math.floor(Math.random() * 3) + 2;
+          platforms.push({
+            x: x + 20,
+            y: floatY,
+            width: floatWidth * blockSize,
+            height: blockSize,
+            blocks: floatWidth,
+            layers: 1,
+            floating: true
+          });
+          
+          // Coin on floating platform
+          if (Math.random() > 0.4) {
+            coins.push({
+              x: x + 20 + (floatWidth * blockSize) / 2,
+              y: floatY - 30,
+              collected: false,
+              bobOffset: Math.random() * Math.PI * 2
+            });
+          }
+        }
+        
+        x += width * blockSize + Math.floor(Math.random() * 60) + 40;
+        platformIndex++;
+      }
+      
+      // Generate clouds
+      for (let i = 0; i < 20; i++) {
+        clouds.push({
+          x: i * 200 + Math.random() * 100,
+          y: 30 + Math.random() * 100,
+          size: Math.random() * 30 + 40,
+          speed: Math.random() * 0.3 + 0.1
+        });
+      }
+      
+      // Add decorative flowers and grass tufts
+      platforms.forEach(p => {
+        if (!p.floating) {
+          for (let dx = 0; dx < p.width; dx += 20 + Math.random() * 30) {
+            if (Math.random() > 0.6) {
+              decorations.push({
+                x: p.x + dx,
+                y: p.y,
+                type: Math.random() > 0.5 ? 'flower' : 'grass'
+              });
+            }
+          }
+        }
+      });
+    }
+    generateLevel();
+
+    // Draw pixel block (grass/dirt)
+    function drawBlock(x, y, size, isTop = false, isFloating = false) {
+      const screenX = x - cameraX;
+      if (screenX < -size || screenX > canvas.width + size) return;
+      
+      // Dirt base
+      ctx.fillStyle = colors.dirt[0];
+      ctx.fillRect(screenX, y, size, size);
+      
+      // Dirt texture
+      for (let i = 0; i < 8; i++) {
+        const px = screenX + Math.random() * (size - 4);
+        const py = y + Math.random() * (size - 4);
+        ctx.fillStyle = colors.dirt[Math.floor(Math.random() * colors.dirt.length)];
+        ctx.fillRect(px, py, 4, 4);
+      }
+      
+      // Grass on top
+      if (isTop) {
+        // Main grass layer
+        ctx.fillStyle = colors.grass[0];
+        ctx.fillRect(screenX, y, size, 8);
+        
+        // Grass texture
+        for (let gx = 0; gx < size; gx += 4) {
+          ctx.fillStyle = colors.grass[Math.floor(Math.random() * colors.grass.length)];
+          ctx.fillRect(screenX + gx, y, 4, 6 + Math.random() * 4);
+        }
+        
+        // Grass blades on top
+        ctx.fillStyle = colors.grass[1];
+        for (let gx = 0; gx < size; gx += 6) {
+          const bladeHeight = 3 + Math.random() * 5;
+          ctx.fillRect(screenX + gx, y - bladeHeight, 2, bladeHeight);
+        }
+      }
+    }
+
+    // Draw platform
+    function drawPlatform(platform) {
+      const blockSize = 32;
+      for (let bx = 0; bx < platform.blocks; bx++) {
+        for (let by = 0; by < platform.layers; by++) {
+          const isTop = by === 0;
+          drawBlock(
+            platform.x + bx * blockSize,
+            platform.y + by * blockSize,
+            blockSize,
+            isTop,
+            platform.floating
+          );
+        }
+      }
+    }
+
+    // Draw player (pixel art character)
+    function drawPlayer() {
+      const px = player.x - cameraX;
+      const py = player.y;
+      
+      // Body
+      ctx.fillStyle = colors.playerBody;
+      ctx.fillRect(px + 4, py + 8, 16, 16);
+      
+      // Head
+      ctx.fillStyle = colors.playerFace;
+      ctx.fillRect(px + 6, py, 12, 12);
+      
+      // Eyes
+      ctx.fillStyle = colors.playerEyes;
+      if (player.facing > 0) {
+        ctx.fillRect(px + 12, py + 4, 4, 4);
+      } else {
+        ctx.fillRect(px + 8, py + 4, 4, 4);
+      }
+      
+      // Legs (animated)
+      ctx.fillStyle = '#4A90D9';
+      if (player.grounded && Math.abs(player.vx) > 0.5) {
+        const legOffset = Math.sin(player.frame * 0.5) * 4;
+        ctx.fillRect(px + 6, py + 24, 4, 8 + legOffset);
+        ctx.fillRect(px + 14, py + 24, 4, 8 - legOffset);
+      } else {
+        ctx.fillRect(px + 6, py + 24, 4, 8);
+        ctx.fillRect(px + 14, py + 24, 4, 8);
+      }
+      
+      // Arms
+      ctx.fillStyle = colors.playerFace;
+      const armY = player.grounded && Math.abs(player.vx) > 0.5 ? 
+        py + 10 + Math.sin(player.frame * 0.5) * 2 : py + 12;
+      ctx.fillRect(px, armY, 4, 8);
+      ctx.fillRect(px + 20, armY, 4, 8);
+    }
+
+    // Draw coin
+    function drawCoin(coin, time) {
+      if (coin.collected) return;
+      
+      const screenX = coin.x - cameraX;
+      if (screenX < -20 || screenX > canvas.width + 20) return;
+      
+      const bobY = coin.y + Math.sin(time * 0.005 + coin.bobOffset) * 5;
+      
+      // Coin glow
+      ctx.fillStyle = 'rgba(255, 215, 0, 0.3)';
+      ctx.beginPath();
+      ctx.arc(screenX, bobY, 16, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Coin body
+      ctx.fillStyle = colors.coin[0];
+      ctx.fillRect(screenX - 8, bobY - 8, 16, 16);
+      
+      // Coin shine
+      ctx.fillStyle = colors.coin[2];
+      ctx.fillRect(screenX - 4, bobY - 6, 4, 4);
+      
+      // Coin symbol
+      ctx.fillStyle = '#B8860B';
+      ctx.fillRect(screenX - 2, bobY - 4, 4, 8);
+    }
+
+    // Draw cloud
+    function drawCloud(cloud) {
+      const screenX = cloud.x - cameraX * 0.3; // Parallax
+      if (screenX < -100 || screenX > canvas.width + 100) return;
+      
+      ctx.fillStyle = colors.cloud[0];
+      
+      // Cloud puffs
+      const s = cloud.size;
+      ctx.fillRect(screenX, cloud.y, s, s * 0.5);
+      ctx.fillRect(screenX - s * 0.3, cloud.y + s * 0.2, s * 0.5, s * 0.4);
+      ctx.fillRect(screenX + s * 0.5, cloud.y + s * 0.15, s * 0.6, s * 0.4);
+      ctx.fillRect(screenX + s * 0.2, cloud.y - s * 0.2, s * 0.5, s * 0.4);
+    }
+
+    // Draw decoration
+    function drawDecoration(dec) {
+      const screenX = dec.x - cameraX;
+      if (screenX < -20 || screenX > canvas.width + 20) return;
+      
+      if (dec.type === 'flower') {
+        // Stem
+        ctx.fillStyle = '#228B22';
+        ctx.fillRect(screenX + 2, dec.y - 10, 2, 10);
+        // Petals
+        ctx.fillStyle = ['#FF69B4', '#FFB6C1', '#FF1493', '#FFA500', '#FFFF00'][Math.floor(Math.random() * 5)];
+        ctx.fillRect(screenX, dec.y - 14, 6, 6);
+        // Center
+        ctx.fillStyle = '#FFD700';
+        ctx.fillRect(screenX + 2, dec.y - 12, 2, 2);
+      } else {
+        // Tall grass
+        ctx.fillStyle = '#32CD32';
+        ctx.fillRect(screenX, dec.y - 8, 2, 8);
+        ctx.fillRect(screenX + 4, dec.y - 12, 2, 12);
+        ctx.fillRect(screenX + 8, dec.y - 6, 2, 6);
+      }
+    }
+
+    // Draw checkpoint
+    function drawCheckpoint(checkpoint, time) {
+      const screenX = checkpoint.x - cameraX;
+      if (screenX < -30 || screenX > canvas.width + 30) return;
+      
+      // Pulsing glow
+      const glowSize = 20 + Math.sin(time * 0.005) * 8;
+      ctx.fillStyle = checkpoint.active ? 'rgba(0, 255, 0, 0.3)' : 'rgba(255, 20, 147, 0.3)';
+      ctx.beginPath();
+      ctx.arc(screenX, checkpoint.y, glowSize, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Flag pole
+      ctx.fillStyle = '#8B4513';
+      ctx.fillRect(screenX - 2, checkpoint.y, 4, 30);
+      
+      // Flag
+      ctx.fillStyle = checkpoint.active ? '#00FF00' : colors.checkpoint;
+      ctx.fillRect(screenX + 2, checkpoint.y - 8, 16, 12);
+      
+      // Flag symbol
+      ctx.fillStyle = '#FFF';
+      if (checkpoint.active) {
+        // Checkmark for active checkpoint
+        ctx.fillRect(screenX + 6, checkpoint.y - 4, 3, 8);
+        ctx.fillRect(screenX + 9, checkpoint.y - 1, 6, 3);
+      } else {
+        // Flag pattern
+        ctx.fillRect(screenX + 4, checkpoint.y - 6, 3, 8);
+        ctx.fillRect(screenX + 10, checkpoint.y - 6, 3, 8);
+      }
+    }
+
+    // Draw sun
+    function drawSun() {
+      const sunX = 100;
+      const sunY = 60;
+      
+      // Glow
+      ctx.fillStyle = 'rgba(255, 255, 0, 0.2)';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 60, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Sun body
+      ctx.fillStyle = '#FFD700';
+      ctx.fillRect(sunX - 25, sunY - 25, 50, 50);
+      
+      // Face
+      ctx.fillStyle = '#FFA500';
+      ctx.fillRect(sunX - 15, sunY - 8, 8, 8);
+      ctx.fillRect(sunX + 7, sunY - 8, 8, 8);
+      ctx.fillRect(sunX - 12, sunY + 8, 24, 4);
+    }
+
+    // Collision detection
+    function checkCollision(rect1, rect2) {
+      return rect1.x < rect2.x + rect2.width &&
+             rect1.x + rect1.width > rect2.x &&
+             rect1.y < rect2.y + rect2.height &&
+             rect1.y + rect1.height > rect2.y;
+    }
+
+    // Update game
+    function update() {
+      // Input
+      if (keys['ArrowLeft'] || keys['a']) {
+        player.vx -= player.speed * 0.3;
+        player.facing = -1;
+      }
+      if (keys['ArrowRight'] || keys['d']) {
+        player.vx += player.speed * 0.3;
+        player.facing = 1;
+      }
+      if ((keys['ArrowUp'] || keys['w'] || keys[' ']) && player.grounded) {
+        player.vy = player.jumpForce;
+        player.grounded = false;
+      }
+
+      // Physics
+      player.vx *= friction;
+      player.vy += gravity;
+      
+      // Clamp velocity
+      player.vx = Math.max(-8, Math.min(8, player.vx));
+      player.vy = Math.max(-15, Math.min(15, player.vy));
+
+      // Move X
+      player.x += player.vx;
+      
+      // Collision X
+      platforms.forEach(p => {
+        if (checkCollision(player, { x: p.x, y: p.y, width: p.width, height: p.height })) {
+          if (player.vx > 0) {
+            player.x = p.x - player.width;
+          } else if (player.vx < 0) {
+            player.x = p.x + p.width;
+          }
+          player.vx = 0;
+        }
+      });
+
+      // Move Y
+      player.y += player.vy;
+      player.grounded = false;
+      
+      // Collision Y
+      platforms.forEach(p => {
+        if (checkCollision(player, { x: p.x, y: p.y, width: p.width, height: p.height })) {
+          if (player.vy > 0) {
+            player.y = p.y - player.height;
+            player.grounded = true;
+          } else if (player.vy < 0) {
+            player.y = p.y + p.height;
+          }
+          player.vy = 0;
+        }
+      });
+
+      // Coin collection
+      coins.forEach(coin => {
+        if (!coin.collected) {
+          const dx = player.x + player.width / 2 - coin.x;
+          const dy = player.y + player.height / 2 - coin.y;
+          if (Math.sqrt(dx * dx + dy * dy) < 25) {
+            coin.collected = true;
+            coinCount++;
+            score += 100;
+            document.getElementById('coins').textContent = coinCount;
+            document.getElementById('score').textContent = score;
+          }
+        }
+      });
+
+      // Checkpoint detection
+      checkpoints.forEach(cp => {
+        const dx = player.x + player.width / 2 - cp.x;
+        const dy = player.y + player.height / 2 - cp.y;
+        if (Math.sqrt(dx * dx + dy * dy) < 40) {
+          if (currentCheckpoint !== cp.id) {
+            currentCheckpoint = cp.id;
+            cp.active = true;
+            checkpoints.forEach((c, i) => {
+              if (i !== cp.id) c.active = false;
+            });
+            document.getElementById('checkpoint').textContent = 'Checkpoint ' + (cp.id + 1);
+          }
+        }
+      });
+
+      // Reset if fallen
+      if (player.y > canvas.height + 100) {
+        // Respawn at current checkpoint or start
+        if (currentCheckpoint !== null) {
+          const cp = checkpoints[currentCheckpoint];
+          player.x = cp.x - player.width / 2;
+          player.y = cp.y - player.height - 20;
+        } else {
+          player.x = 100;
+          player.y = 200;
+        }
+        player.vx = 0;
+        player.vy = 0;
+      }
+
+      // Keep player in bounds
+      if (player.x < 0) player.x = 0;
+
+      // Camera follow
+      const targetCameraX = player.x - canvas.width / 3;
+      cameraX += (targetCameraX - cameraX) * 0.08;
+      cameraX = Math.max(0, cameraX);
+
+      // Animation frame
+      if (Math.abs(player.vx) > 0.5) {
+        player.frameTimer++;
+        if (player.frameTimer > 5) {
+          player.frame++;
+          player.frameTimer = 0;
+        }
+      }
+
+      // Move clouds
+      clouds.forEach(cloud => {
+        cloud.x += cloud.speed;
+        if (cloud.x - cameraX * 0.3 > canvas.width + 100) {
+          cloud.x = cameraX * 0.3 - 100;
+        }
+      });
+    }
+
+    // Render game
+    function render(time) {
+      // Clear
+      ctx.fillStyle = '#87CEEB';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      // Sky gradient
+      const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      gradient.addColorStop(0, '#87CEEB');
+      gradient.addColorStop(0.5, '#98D8E8');
+      gradient.addColorStop(1, '#C8F0FF');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      // Sun
+      drawSun();
+      
+      // Clouds (background)
+      clouds.forEach(drawCloud);
+      
+      // Decorations
+      decorations.forEach(drawDecoration);
+      
+      // Platforms
+      platforms.forEach(drawPlatform);
+      
+      // Coins
+      coins.forEach(coin => drawCoin(coin, time));
+      
+      // Checkpoints
+      checkpoints.forEach(cp => drawCheckpoint(cp, time));
+      
+      // Player
+      drawPlayer();
+    }
+
+    // Game loop
+    function gameLoop(time) {
+      update();
+      render(time);
+      requestAnimationFrame(gameLoop);
+    }
+
+    // Start game
+    requestAnimationFrame(gameLoop);
+  </script>
+ <script>(function(){function c(){var b=a.contentDocument||a.contentWindow.document;if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'9d50fae1a1950f6c',t:'MTc3MjI5MjgwMi4wMDAwMDA='};var a=document.createElement('script');a.nonce='';a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>
